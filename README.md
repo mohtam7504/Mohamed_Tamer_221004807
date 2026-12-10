@@ -9,6 +9,8 @@ Image Processing, 12th Lab Quiz. A LangGraph agent that helps developers build *
 
 **Stack:** LangGraph · Ollama (`qwen3:14b` chat model, `nomic-embed-text` embeddings) · Chroma (cosine) · Google Colab (T4 GPU)
 
+**Bonuses:** all three are done: CLIP image embeddings in the vector DB, a running FastAPI chat app, and a live Discord status tool (see [Bonus](#bonus)).
+
 ## How to run
 
 Open `Agent_12th_quiz.ipynb` in Google Colab, choose `Runtime → Change runtime type → T4 GPU`, then `Runtime → Run all`. The notebook installs Ollama, pulls the models, clones the docs repo, builds the vector DB, runs the agent, and saves the output files. In Colab they are saved next to the notebook; in this repo they are in `figures/` and `traces/`.
@@ -105,3 +107,40 @@ All 6 turns called the expected tools.
 | Both tools | Turn 1: What are Linked Roles in Discord? | `search_discord_docs({"query": "linked roles tutorial"})` | Roles that require users to connect third-party services and meet criteria. Apps define role connection metadata and need an OAuth2 flow with the `role_connections.write` scope. Cites the Linked Roles tutorial. The guard fired here: the model first answered from memory and was made to search (the `[guard]` line in the notebook output). |
 | Both tools | Turn 2: Give me the .env variables needed for that tutorial, with a comment header containing today's date. | `get_time({"timezone": "UTC"})`<br>`search_discord_docs({"query": "linked roles tutorial .env variables"})` | The tutorial's `.env` copied exactly (`DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_TOKEN`, `DISCORD_REDIRECT_URI`, `COOKIE_SECRET`) under a `# 10 December 2026` header. It resolved "that tutorial" from turn 1 by itself. |
 | No tool | Hi, what can you help me with? | none | Lists what it covers: Activities, the Embedded App SDK, URL mappings, CSP, local development, multiplayer, mobile, and the tutorials (linked roles, user-installable apps, Cloudflare Workers, community invites). |
+
+## Bonus
+
+### Bonus 1: Multimodal embeddings (CLIP)
+
+Notebook section 12. Results are in [`traces/image_search_results.md`](traces/image_search_results.md).
+
+- **Model:** `clip-ViT-B-32` through `sentence-transformers`. CLIP puts images and the texts that describe them in one 512-dimensional space, so a text question can find a picture.
+- **Images:** all 45 images referenced by the Activities and Tutorials `.mdx` files (`![alt](/images/...)` and `<img src="/images/...">`, outside code blocks): 37 PNG, 3 WebP, 2 GIF, 1 JPG and 2 SVG. SVGs are converted to PNG with `cairosvg`, and transparent images get a white background.
+- **Vector DB:** the same Chroma database as the text chunks, in a second collection `discord_images` with cosine distance. One collection holds vectors of one size, and CLIP (512) differs from nomic (768). The notebook checks Chroma's distance against `1 - cosine` computed by hand (0.2617 for both).
+- **Image and caption:** docs screenshots are mostly small UI text, which CLIP reads poorly. So each stored vector is the normalized average of the image vector and the CLIP text vector of its caption (alt text, section and page title).
+- **Tool:** `search_discord_images(query)` returns the matching images' URLs with the page and section they come from. For example, "URL Mappings settings in the Developer Portal" returns the URL Mapping images from the Local Development guide.
+
+### Bonus 2: A running application (FastAPI)
+
+Notebook section 13. A FastAPI app that runs inside the Colab session and serves the agent:
+- `GET /` serves a chat page that shows each answer and displays images from bonus 1.
+- `POST /chat` takes `{"message", "thread_id"}` and returns the answer, the tool calls with their arguments, and the `thread_id`, so the conversation can continue.
+- `GET /health` lists the model and tools being served.
+
+The notebook starts it with `uvicorn` in a background thread, tests it over HTTP (`HTTP 200`, with the tool calls and answer), and opens it through Colab's port proxy. The app only runs while the Colab session is running.
+
+![The chat app](figures/Agent_App.png)
+
+### Bonus 3: A live public API tool
+
+Notebook section 14. `get_discord_status()` calls Discord's public status API (`https://discordstatus.com/api/v2/summary.json`). It returns the overall status, any component that isn't operational, and open incidents, live, with no API key. This lets the agent answer "Is Discord down right now?", which no document can.
+
+**The full agent:** a separate agent with all four tools (`search_discord_docs`, `get_time`, `get_discord_status` and `search_discord_images`). It's separate so deliverables 1 to 7 use exactly the two required tools, and the FastAPI app switches to it. Its traces are in [`traces/bonus_traces.md`](traces/bonus_traces.md):
+
+| Question | Tools called | Answer (short) |
+|---|---|---|
+| Is Discord having any outages right now? | `get_discord_status({})` | All systems operational, no incidents. Cites discordstatus.com |
+| Show me a screenshot of where to set up URL Mappings in the Developer Portal. | `search_discord_images(...)`<br>`search_discord_docs(...)` | The steps (Activities → URL Mappings, prefix and target) with a URL Mapping image from the docs |
+| Is the Discord API working right now, and which OAuth2 scopes does the first Activity tutorial use? | `get_discord_status(...)`<br>`search_discord_docs(...)` | Operational, and the scopes are `identify`, `guilds` and `applications.commands` |
+
+![Full agent graph](figures/agent_bonus.png)
